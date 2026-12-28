@@ -2,10 +2,14 @@
 // The Gemini API key lives ONLY in the GEMINI_API_KEY environment variable
 // on the server. It is never sent to the browser.
 //
-// Kaam: message ka AI deep check. Frontend pehle turant rule-based score
-// dikhata hai; ye backend uske upar AI ki samajh jodta hai — scam ki type,
-// Hinglish explanation aur safe steps. Backend band ho ya key na ho to
-// frontend ka local result hi final rehta hai, app kabhi rukti nahi.
+// Kaam: message ka deep check. Frontend pehle turant rule-based score
+// dikhata hai; GEMINI_API_KEY ho to ye backend Gemini ki samajh jodta
+// hai — scam ki type, Hinglish explanation aur safe steps. Key na ho ya
+// Gemini fail ho jaye to yehi endpoint 200 ke saath transparent
+// rule-based verdict deta hai (source: "rule-based"), taaki app kabhi
+// 503 par atke nahi aur UI sach bata sake ki verdict AI ka hai ya rules ka.
+
+import { fallbackVerdict } from '../src/engine.js';
 
 const MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'];
 const UPSTREAM_TIMEOUT_MS = 25000;
@@ -170,18 +174,34 @@ function cleanResult(raw) {
 }
 
 export default async function handler(req, res) {
+  res.setHeader?.('Cache-Control', 'no-store');
+  const apiKey = process.env.GEMINI_API_KEY;
+
+  // Health check: redeploy ke baad browser me /api/analyze kholkar
+  // confirm kar sakte ho ki key Vercel tak pahunchi ya nahi.
+  // Key ki value kabhi return nahi hoti, sirf hai ya nahi.
+  if (req.method === 'GET') {
+    return res.status(200).json({
+      ok: true,
+      service: 'FraudShield AI analyze',
+      aiConfigured: Boolean(apiKey),
+      mode: apiKey ? 'gemini' : 'rule-based-fallback',
+    });
+  }
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return res.status(503).json({ error: 'AI not configured' });
+  const { message, ruleScore = 0, ruleFlags = [] } = req.body || {};
+  if (!message || typeof message !== 'string' || !message.trim() || message.length > 4000) {
+    return res.status(400).json({ error: 'Invalid message' });
   }
 
-  const { message, ruleScore = 0, ruleFlags = [] } = req.body || {};
-  if (!message || typeof message !== 'string' || message.length > 4000) {
-    return res.status(400).json({ error: 'Invalid message' });
+  // Key nahi hai to bhi pura verdict do — rule-based, sach ke saath.
+  if (!apiKey) {
+    // Verdict message ko echo nahi karta, isliye rules original text par
+    // chalte hain (redaction sirf Gemini ko bhejne se pehle hoti hai).
+    return res.status(200).json(fallbackVerdict(message));
   }
 
   let acquired;
@@ -192,12 +212,9 @@ export default async function handler(req, res) {
       ruleScore: Math.max(0, Math.min(100, Number(ruleScore) || 0)),
       ruleFlags: (Array.isArray(ruleFlags) ? ruleFlags : []).slice(0, 10),
     });
-  } catch (e) {
-    return res.status(502).json({
-      error: 'AI service error',
-      upstreamStatus: e?.status || 0,
-      upstreamMessage: e?.message || '',
-    });
+  } catch {
+    // Gemini busy/down hai — user ko error nahi, rule-based verdict do.
+    return res.status(200).json(fallbackVerdict(message));
   }
 
   try {
@@ -208,10 +225,10 @@ export default async function handler(req, res) {
         .map((p) => p.text)
         .join('') || '';
     const parsed = cleanResult(JSON.parse(text.replace(/```json|```/g, '').trim()));
-    if (!parsed) return res.status(502).json({ error: 'Empty AI answer' });
-    return res.status(200).json(parsed);
+    if (!parsed) return res.status(200).json(fallbackVerdict(message));
+    return res.status(200).json({ ...parsed, source: 'gemini' });
   } catch {
-    return res.status(502).json({ error: 'AI service unreachable' });
+    return res.status(200).json(fallbackVerdict(message));
   } finally {
     clearTimeout(acquired.timer);
   }
