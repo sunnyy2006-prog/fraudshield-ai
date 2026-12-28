@@ -26,6 +26,9 @@ export const RULES = [
   { pattern: /sim (upgrade|band|block)|esim|5g upgrade/i, weight: 18, flag: 'SIM upgrade/band hone ka bahana hai — isse tumhara number scammer ke paas ja sakta hai.' },
   { pattern: /account rent|bank account.*(rent|kiraya)|account use karne.*paisa/i, weight: 28, flag: 'Apna bank account kiraye par dene ko kaha ja raha hai — ye money mule fraud hai, case tum par hoga.' },
   { pattern: /gift card|google play.*code|redeem code bhejo/i, weight: 20, flag: 'Gift card/redeem code maanga ja raha hai — ye paisa wapas nahi milta.' },
+  { pattern: /\.apk\b|apk (download|install|file)/i, weight: 30, flag: 'APK file install karne ko kaha ja raha hai — ye nakli bank/customer-care app ho sakta hai jo OTP chura le.' },
+  { pattern: /(telegram|whatsapp group).*(investment|trading|task|job|profit)/i, weight: 20, flag: 'Telegram/WhatsApp group se investment ya task-job ka lalach diya ja raha hai.' },
+  { pattern: /(video|youtube|instagram).*(like|subscribe).*(paisa|earn|task|kama)|like karke.*(paisa|kama)/i, weight: 22, flag: 'Video like/subscribe karke kamai wala task pattern hai — ye aksar advance-fee fraud me badal jata hai.' },
 ];
 
 export const SAMPLES = [
@@ -106,6 +109,68 @@ export function analyze(message) {
   }
   score = Math.min(100, score);
   return { score, flags, level: levelForScore(score), links: extractLinks(text) };
+}
+
+// Rule-based deep verdict — Gemini key na ho, backend band ho, ya AI
+// service fail ho jaye to yahi verdict final hota hai. Shape AI verdict
+// jaisa hi hai taaki UI ek hi tarah render kare; `source` sach batata
+// hai ki ye AI nahi, transparent rules hain.
+const SCAM_TYPES = [
+  [/digital arrest|cbi|narcotics|police.*(giraftar|arrest)/i, 'Digital arrest / police darr scam'],
+  [/qr code|collect request/i, 'QR code / collect-request scam'],
+  [/otp\b|one.?time password|verification code/i, 'OTP fraud'],
+  [/upi pin|mpin|pin (daalo|dalo|enter)/i, 'UPI PIN scam'],
+  [/kyc|account (band|block|freeze|suspend)|band ho jayega/i, 'KYC / account-band scam'],
+  [/part.?time job|ghar baithe|task complete|like karke/i, 'Part-time job / task scam'],
+  [/lottery|prize|jeet|winner|inaam|cashback|refund/i, 'Prize / cashback laalach scam'],
+  [/screen share|anydesk|teamviewer|\.apk\b/i, 'Remote-access / nakli app scam'],
+  [/loan (approved|mil gaya)|pre.?approved/i, 'Loan app scam'],
+  [/double (paisa|money)|investment|trading|crypto/i, 'Investment profit scam'],
+  [/parcel|courier|customs/i, 'Parcel / customs fee scam'],
+  [/bijli|electricity|meter/i, 'Bijli bill disconnect scam'],
+  [/registration fee|processing fee|advance/i, 'Advance-fee scam'],
+];
+
+export function fallbackVerdict(message) {
+  const local = analyze(message);
+  if (!local) return null;
+  const text = String(message || '');
+  const matched = SCAM_TYPES.find(([pattern]) => pattern.test(text));
+  const scamType =
+    local.level === 'safe'
+      ? 'Koi scam nahi lag raha'
+      : matched
+        ? matched[1]
+        : 'Suspicious message pattern';
+
+  const explanation =
+    local.level === 'danger'
+      ? `Is message me ${local.flags.length} bade red flags mile hain aur ye "${scamType}" ke pattern se match karta hai. Link kholna, OTP/PIN dena ya paisa bhejna bilkul mat karo.`
+      : local.level === 'suspicious'
+        ? `Is message me ${local.flags.length} red flag mile hain, isliye ise bina verify kiye sach mat maano. Official app ya website khud kholkar check karo.`
+        : 'Is message me koi bada red flag nahi mila — na OTP/PIN maanga gaya, na shak wala link hai. Phir bhi koi bhi link kholne se pehle sender check kar lo.';
+
+  const safeSteps =
+    local.level === 'safe'
+      ? [
+          'Message ko official app/website se match karke hi bharosa karo.',
+          'Koi link ho to message se mat kholo — app khud kholo.',
+        ]
+      : [
+          'Link mat kholo aur koi file/app download mat karo.',
+          'OTP, UPI PIN ya card details kisi ko mat do.',
+          'Bank/company ki official app khud kholkar verify karo.',
+          'Paisa ja chuka hai to turant 1930 par call karo aur cybercrime.gov.in par report karo.',
+        ];
+
+  return {
+    scamType,
+    aiScore: local.score,
+    explanation,
+    redFlags: local.flags.slice(0, 5),
+    safeSteps,
+    source: 'rule-based',
+  };
 }
 
 // AI backend ko bhejne se pehle personal numbers chhupa do:
